@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('limpet', {
   clipboardCopy: (text) => ipcRenderer.invoke('clip:write', text),
   clipboardPaste: (id) => ipcRenderer.invoke('clip:read', id),
   openExternal: (url) => ipcRenderer.invoke('external:open', url),
+  onMedia: (cb) => ipcRenderer.on('media:show', (_e, p) => cb(p)),
   onReels: (cb) => ipcRenderer.on('reels:toggle', (_e, url) => cb(url)),
   claudeAccounts: (id) => ipcRenderer.invoke('claude:accounts', id),
   claudeUsage: (id) => ipcRenderer.invoke('claude:usage', id),

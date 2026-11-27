@@ -1,0 +1,63 @@
+/* agent media (media-ui.js) */
+.lm-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 6; }
+.lm-box { position: absolute; pointer-events: auto; overflow: hidden; }
+.lm-chip {
+  display: flex; align-items: stretch; gap: 4px; height: 100%; box-sizing: border-box;
+  padding: 2px 6px 2px 2px; border-radius: 7px; background: rgba(49,50,68,0.92);
+  border: 1px solid #45475a; cursor: pointer; max-width: 100%; width: max-content;
+}
+.lm-chip:hover { border-color: #89b4fa; }
+.lm-thumb { position: relative; height: 100%; aspect-ratio: 16 / 10; flex: 0 0 auto; border-radius: 4px; overflow: hidden; background: #11111b; cursor: pointer; }
+.lm-thumb img, .lm-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.lm-thumb.video::after {
+  content: '▶'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 11px; text-shadow: 0 0 3px #000; background: rgba(0,0,0,0.18);
+}
+.lm-chip-label {
+  align-self: center; color: #cdd6f4; font: 11px 'SF Mono', Menlo, monospace; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 260px;
+}
+.lm-inline { display: flex; flex-wrap: wrap; gap: 6px 8px; align-content: stretch; }
+.lm-cell {
+  position: relative; flex: 0 0 calc((100% - (var(--per, 1) - 1) * 8px) / var(--per, 1)); min-width: 0;
+  height: calc((100% - (var(--lines, 1) - 1) * 6px) / var(--lines, 1)); border-radius: 6px; overflow: hidden;
+  background: #11111b; cursor: zoom-in; display: flex; align-items: center; justify-content: center;
+}
+.lm-cell img, .lm-cell video { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.lm-name {
+  position: absolute; left: 6px; bottom: 4px; padding: 1px 6px; border-radius: 4px;
+  background: rgba(17,17,27,0.75); color: #cdd6f4; font: 11px 'SF Mono', Menlo, monospace;
+  max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+#media-lightbox {
+  position: fixed; inset: 0; z-index: 50; background: rgba(10,10,16,0.92);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+#media-lightbox .lm-stage { flex: 1 1 auto; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; padding: 28px 56px 6px; box-sizing: border-box; }
+#media-lightbox .lm-stage img, #media-lightbox .lm-stage video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; }
+#media-lightbox .lm-bar { flex: 0 0 auto; color: #cdd6f4; font: 12px 'SF Mono', Menlo, monospace; padding: 8px 16px 14px; }
+#media-lightbox button {
+  position: absolute; border: 0; background: rgba(49,50,68,0.8); color: #cdd6f4; cursor: pointer;
+  font: 26px/1 system-ui; width: 40px; height: 40px; border-radius: 20px;
+}
+#media-lightbox button:hover { background: #45475a; }
+#media-lightbox .lm-close { top: 12px; right: 14px; }
+#media-lightbox .lm-prev { left: 10px; top: calc(50% - 20px); }
+#media-lightbox .lm-next { right: 10px; top: calc(50% - 20px); }
+
+#media-dock {
+  flex: 0 0 38%; display: none; flex-direction: column; min-width: 0; height: 100%;
+  background: #181825; border-left: 1px solid #313244; box-sizing: border-box;
+}
+#media-dock.show { display: flex; }
+.lm-dock-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; color: #cdd6f4; font: 12px 'SF Mono', Menlo, monospace; }
+.lm-dock-head span { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lm-dock-head button { border: 0; background: transparent; color: #a6adc8; font: 18px system-ui; cursor: pointer; }
+.lm-dock-view { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 4px 8px; }
+.lm-dock-view img, .lm-dock-view video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; }
+.lm-dock-strip { flex: 0 0 64px; display: flex; gap: 6px; padding: 6px 8px 8px; overflow-x: auto; }
+.lm-dock-strip .lm-thumb { height: 50px; }
+.lm-dock-strip .lm-thumb.current { outline: 2px solid #89b4fa; }
+.lm-box.lm-mode-inline { background: #1e1e2e; }
+.lm-inline { position: absolute; left: 0; right: 0; top: 0; padding: 2px 8px; box-sizing: border-box; }

@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; frame-src https:" />
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob: limpet-media:; media-src 'self' blob: limpet-media:; frame-src https:" />
   <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css" />
   <link rel="stylesheet" href="settings.css" />
   <link rel="stylesheet" href="transfers.css" />
   <link rel="stylesheet" href="terminal-ui.css" />
   <link rel="stylesheet" href="macos.css" />
+  <link rel="stylesheet" href="media.css" />
   <style>
     html, body { margin: 0; height: 100%; background: #1e1e2e; overflow: hidden; }
     body { display: flex; flex-direction: column; }
@@ -196,6 +197,7 @@
   </div>
   <div id="main">
     <div id="terms"></div>
+    <div id="media-dock"></div>
     <div id="reels">
       <webview id="reels-view" partition="persist:instagram" allowpopups
                useragent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"></webview>
@@ -210,6 +212,7 @@
   <script src="predict.js"></script>
   <script src="settings-ui.js"></script>
   <script src="renderer.js"></script>
+  <script src="media-ui.js"></script>
   <script src="transfers-ui.js"></script>
   <script src="terminal-ui.js"></script>
   <script src="failover-banner.js"></script>

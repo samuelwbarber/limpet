@@ -124,6 +124,7 @@ async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefine
     splitPending: [], peekTimer: null, backdropTimer: null, backdropVersion: 0,
   };
   tabs.set(id, tab);
+  if (window.LimpetMedia) window.LimpetMedia.attach(tab);
   applyBackground(tab, id);
   // A resize makes ConPTY repaint the viewport and wipe peek images; redraw
   // them once the repaint settles.

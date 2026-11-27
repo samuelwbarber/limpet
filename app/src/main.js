@@ -25,6 +25,9 @@ const clipboardPaste = require('./clipboard-paste');
 const updater = require('./updater');
 const platform = require('./platform');
 const workspace = require('./workspace');
+const media = require('./media');
+
+media.registerScheme(); // privileged schemes must be declared before 'ready'
 const { installAppMenu, onActivate } = require('./menu');
 const {
   MIN_SCENE_CHANGE_CONFIDENCE,
@@ -670,7 +673,11 @@ function sessionExited(sess, result = {}) {
 function startShell(sess) {
   // PowerShell with the Limpet module on Windows; the user's login shell with
   // limpet.sh loaded on macOS/Linux.
-  const { file, args, env, cwd: defaultCwd } = platform.shellSpawn({ shellDir: SHELL_DIR, token: oscToken() });
+  const { file, args, env: shellEnv, cwd: defaultCwd } = platform.shellSpawn({ shellDir: SHELL_DIR, token: oscToken() });
+  // show_media (agent images/video): the MCP server in this tab finds the app
+  // through these, and runs under this very Electron binary as node.
+  const env = { ...shellEnv, LIMPET_TAB_ID: String(sess.id), LIMPET_ELECTRON: process.execPath };
+  if (media.socket()) env.LIMPET_MEDIA_SOCK = media.socket();
   const cwd = workspace.directory(sess.localCwd, defaultCwd);
   sess.localCwd = cwd;
 
@@ -1699,6 +1706,11 @@ function refreshAppMenu() {
   installAppMenu({ keybindings: appSettings().get().keybindings, newWindow: () => createWindow() });
 }
 app.whenReady().then(() => {
+  media.start({
+    tokenOk,
+    findSession: (id) => sessions.get(id),
+    deliver: (sess, payload) => sendToSession(sess, 'media:show', { id: sess.id, ...payload }),
+  });
   startupWorkspace = workspace.read(workspaceFile());
   refreshAppMenu();
   if (platform.isMac) appSettings().subscribe(refreshAppMenu);

@@ -1119,6 +1119,31 @@ _limpet_trust_home() {
   _limpet_trust_folder "$HOME" "${cfgs[@]}"
 }
 
+# ---- show_media: agents can show images/video in the tab -----------------
+# limpet's MCP server (limpet-media-mcp.js, run by the app's own Electron as
+# node) is added to every claude launch with --mcp-config, which is additive:
+# the user's own MCP config is untouched (show_media is pre-allowed: it only
+# displays files). Sets _LIMPET_MEDIA_ARGS.
+_limpet_media_args() {
+  [ -n "${ZSH_VERSION:-}" ] && emulate -L sh
+  _LIMPET_MEDIA_ARGS=''
+  [ "${LIMPET_MEDIA:-}" = 0 ] && return 1
+  [ -n "${LIMPET_MEDIA_SOCK:-}" ] && [ -n "${LIMPET_ELECTRON:-}" ] || return 1
+  [ -f "${LIMPET_SHELL_DIR:-}/limpet-media-mcp.js" ] || return 1
+  # Subcommands (claude mcp list, claude update, ...) take no --mcp-config.
+  case "${1:-}" in mcp|config|update|doctor|install|setup-token|plugin|plugins|migrate-installer|auth|login|logout) return 1 ;; esac
+  local esc_bin esc_js
+  esc_bin=$(printf '%s' "$LIMPET_ELECTRON" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  esc_js=$(printf '%s' "$LIMPET_SHELL_DIR/limpet-media-mcp.js" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  _LIMPET_MEDIA_ARGS=$(printf '{"mcpServers":{"limpet":{"type":"stdio","command":"%s","args":["%s"],"env":{"ELECTRON_RUN_AS_NODE":"1"}}}}' "$esc_bin" "$esc_js")
+}
+# --opt=value form on purpose: both options are variadic, and a separate value
+# would make them swallow a following prompt argument.
+claude() {
+  if _limpet_media_args "$@"; then command claude "--mcp-config=$_LIMPET_MEDIA_ARGS" --allowedTools=mcp__limpet__show_media "$@"
+  else command claude "$@"; fi
+}
+
 # Run an agent CLI as one limpet account: claude3 -> CLAUDE_CONFIG_DIR=~/.claude-3,
 # codex2 -> CODEX_HOME=~/.codex-2, copilot1 -> COPILOT_HOME=~/.copilot-1, agy2 ->
 # Antigravity with ~/.agy-2's login swapped in. `--limpet-plan` among the
@@ -1168,7 +1193,10 @@ limpet_invoke_agent() {
   fi
   [ "$kind" != claude ] && _limpet_note_launch "$cmd" "$sessionId"
   case "$kind" in
-    claude) _limpet_trust_folder "$PWD" "$(_limpet_claude_json "$dir")"; CLAUDE_CONFIG_DIR="$dir" "$exe" "${args[@]}" ;;
+    claude)
+      _limpet_trust_folder "$PWD" "$(_limpet_claude_json "$dir")"
+      if _limpet_media_args "${args[@]}"; then CLAUDE_CONFIG_DIR="$dir" "$exe" "--mcp-config=$_LIMPET_MEDIA_ARGS" --allowedTools=mcp__limpet__show_media "${args[@]}"
+      else CLAUDE_CONFIG_DIR="$dir" "$exe" "${args[@]}"; fi ;;
     codex) CODEX_HOME="$dir" "$exe" "${args[@]}" ;;
     copilot) COPILOT_HOME="$dir" "$exe" "${args[@]}" ;;
     *) "$exe" "${args[@]}" ;;
