@@ -98,6 +98,24 @@
         return { y: startY, x: 0, rows: e.full + 1, full: e.full + 1, clip: 0 }; // the layer clips it
       }
     }
+    // Never saw the whole block (it streamed past while off screen): the
+    // filler lines at the top of the screen are the tail of the newest block
+    // whose token isn't on screen; its size is what the tool asked for.
+    if (e === latestUnseen(t, buf, from, to)) {
+      let k = 0;
+      let filler = false;
+      while (to + k <= from && isBlank(lineText(buf, to + k))) { if (lineText(buf, to + k).includes('\u2800')) filler = true; k++; }
+      const full = (e.full || e.reserve || 0) + 1;
+      if (filler && k > 0 && k < full) return { y: to + k - full, x: 0, rows: full, full, clip: 0 };
+    }
+    return null;
+  }
+
+  function latestUnseen(t, buf, from, to) {
+    const es = state(t).entries.filter((x) => x.mode === 'inline');
+    for (let i = es.length - 1; i >= 0; i--) {
+      if (findLine(buf, es[i].marker, from, to) === -1) return es[i];
+    }
     return null;
   }
 
