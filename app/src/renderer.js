@@ -11,7 +11,9 @@ let activeId = null;
 
 const tabOrder = () => Array.from(tabs.keys());
 
-async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefined) {
+// place: puts the tab's element in the strip (default: at the end). restoring:
+// the tab comes from another window and its screen is still to be replayed.
+async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefined, { place = null, restoring = false } = {}) {
   const id = existingId ?? await window.limpet.createSession({ cwd, title: initialTitle });
   await terminalFontReady(); // xterm measures its cells once, from the font it opens with
 
@@ -21,15 +23,12 @@ async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefine
 
   const tabEl = document.createElement('div');
   tabEl.className = 'tab';
-  tabEl.draggable = true;
   tabEl.dataset.sessionId = String(id);
-  tabEl.title = 'Drag outside this window to detach';
   const titleEl = document.createElement('span');
   titleEl.className = 'title';
   titleEl.textContent = initialTitle || 'limpet';
   const closeEl = document.createElement('button');
   closeEl.className = 'close';
-  closeEl.draggable = false;
   closeEl.textContent = '×';
   const closeKeys = window.LimpetSettings.get('keybindings', 'closeTab');
   closeEl.title = closeKeys ? `Close tab (${window.LimpetSettings.display(closeKeys)})` : 'Close tab';
@@ -40,32 +39,8 @@ async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefine
   tabEl.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(id); });
   // Right-click: pick which Claude account this tab's chat runs under.
   tabEl.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); showAccountMenu(id, tabEl); });
-  let dragPoint = null;
-  tabEl.addEventListener('dragstart', (e) => {
-    if (e.target === closeEl) { e.preventDefault(); return; }
-    activate(id);
-    dragPoint = pointFromDrag(e);
-    tabEl.classList.add('dragging');
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('application/x-limpet-tab', String(id));
-    }
-  });
-  tabEl.addEventListener('drag', (e) => {
-    const p = pointFromDrag(e);
-    if (p) dragPoint = p;
-  });
-  tabEl.addEventListener('dragend', async (e) => {
-    tabEl.classList.remove('dragging');
-    const point = pointFromDrag(e) || dragPoint;
-    dragPoint = null;
-    if (!point || !outsideCurrentWindow(point) || !tabs.has(id)) return;
-    const moved = await window.limpet.detachSession(id, {
-      x: point.x, y: point.y, title: titleEl.textContent || 'limpet',
-    });
-    if (moved && tabs.has(id)) removeTab(id);
-  });
-  tabstrip.appendChild(tabEl);
+  window.LimpetTabDrag.attach(id, tabEl, closeEl);
+  if (place) place(tabEl); else tabstrip.appendChild(tabEl);
 
   const term = new Terminal({
     ...window.LimpetSettings.termOptions(), // font, size, cursor, scrollback (settings-ui.js)
@@ -121,7 +96,7 @@ async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefine
 
   const tab = {
     term, fit, pane, tabEl, titleEl, img, predict, peeks: [], splitBusy: false,
-    splitPending: [], peekTimer: null, backdropTimer: null, backdropVersion: 0,
+    restoring, splitPending: [], peekTimer: null, backdropTimer: null, backdropVersion: 0,
   };
   tabs.set(id, tab);
   applyBackground(tab, id);
@@ -133,19 +108,6 @@ async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefine
   // This is especially important while a live session moves between windows.
   const attached = await window.limpet.sessionReady(id);
   if (!attached && tabs.has(id)) removeTab(id);
-}
-
-function pointFromDrag(e) {
-  if (!Number.isFinite(e.screenX) || !Number.isFinite(e.screenY)) return null;
-  // Chromium sometimes reports 0,0 on the final drag event; keep the last real
-  // point instead so cancelling a drag cannot fling a tab to the primary screen.
-  if (e.screenX === 0 && e.screenY === 0) return null;
-  return { x: e.screenX, y: e.screenY };
-}
-
-function outsideCurrentWindow({ x, y }) {
-  return x < window.screenX || y < window.screenY ||
-    x >= window.screenX + window.outerWidth || y >= window.screenY + window.outerHeight;
 }
 
 function activate(id) {
@@ -191,7 +153,9 @@ async function closeTab(id) {
   finally { tab.closePending = false; }
 }
 
-function removeTab(id) {
+// keepWindow: the tab moved to another window, and the main process decides
+// what becomes of this one.
+function removeTab(id, keepWindow = false) {
   const t = tabs.get(id);
   if (!t) return;
   const order = tabOrder();
@@ -205,7 +169,7 @@ function removeTab(id) {
   t.term.dispose();
   t.pane.remove();
   t.tabEl.remove();
-  if (!tabs.size) { window.close(); return; }
+  if (!tabs.size) { activeId = null; if (!keepWindow) window.close(); return; }
   if (activeId === id) activate(order[idx + 1] ?? order[idx - 1]);
 }
 
@@ -350,7 +314,7 @@ window.limpet.onBackdrop(async ({ id, dataUrl }) => {
     tab.pane.style.backgroundImage = `url("${displayedDataUrl}")`;
     tab.pane.classList.add('has-backdrop');
   }
-  tab.tabEl.title = 'Drag outside this window to detach';
+  tab.tabEl.title = tab.titleEl.textContent || '';
 });
 
 window.limpet.onBackdropStatus(({ id, state, message }) => {
@@ -426,7 +390,7 @@ function rowsBlank(buf, line, rows) {
 
 function syncSize() {
   const t = tabs.get(activeId);
-  if (!t) return;
+  if (!t || t.restoring) return; // a moved tab keeps its old size until its screen is back
   if (t.predict) t.predict.flush();  // reflow moves cells -> drop stale overlay glyphs
   t.fit.fit();
   window.limpet.resize(activeId, t.term.cols, t.term.rows);
@@ -1174,10 +1138,7 @@ window.addEventListener('drop', async (e) => {
 });
 
 const launchParams = new URLSearchParams(window.location.search);
-const detachedId = Number(launchParams.get('session'));
-if (Number.isInteger(detachedId) && detachedId > 0) {
-  newTab(detachedId, launchParams.get('title') || 'limpet');
-} else {
+if (launchParams.get('spare') !== '1') { // a spare window waits for a tab to be dragged into it
   window.limpet.restoreWorkspace().then(async (saved) => {
     if (saved.length) { for (const entry of saved) await newTab(null, entry.title, entry.cwd); }
     else await newTab();

@@ -25,6 +25,7 @@ const clipboardPaste = require('./clipboard-paste');
 const updater = require('./updater');
 const platform = require('./platform');
 const workspace = require('./workspace');
+const { createTabDrag } = require('./tab-drag');
 const { installAppMenu, onActivate } = require('./menu');
 const {
   MIN_SCENE_CHANGE_CONFIDENCE,
@@ -1292,7 +1293,7 @@ let quitPending = false;
 function workspaceFile() { return path.join(app.getPath('userData'), 'workspace.json'); }
 function saveWorkspace() {
   try {
-    workspace.write(workspaceFile(), [...sessions.values()].map((sess) => ({ cwd: sess.localCwd || os.homedir(), title: sess.title || 'limpet' })));
+    workspace.write(workspaceFile(), [...sessions.values()].sort((a, b) => a.ownerId - b.ownerId || (a.order ?? a.id) - (b.order ?? b.id)).map((sess) => ({ cwd: sess.localCwd || os.homedir(), title: sess.title || 'limpet' })));
   } catch (error) { console.error('[limpet] workspace could not be saved:', error.message); }
 }
 
@@ -1306,22 +1307,6 @@ function stopSession(sess) {
   if (sess.proc) sess.proc.kill();
   sess.proc = null;
   if (sess.backdropPath) fs.unlink(sess.backdropPath, () => {});
-}
-
-function detachedWindowBounds(sourceWindow, point) {
-  const source = sourceWindow && !sourceWindow.isDestroyed()
-    ? sourceWindow.getBounds() : { x: 100, y: 100, width: 1000, height: 660 };
-  const target = point && Number.isFinite(point.x) && Number.isFinite(point.y)
-    ? { x: Math.round(point.x), y: Math.round(point.y) }
-    : { x: source.x + 40, y: source.y + 40 };
-  const work = screen.getDisplayNearestPoint(target).workArea;
-  const width = Math.min(source.width, work.width);
-  const height = Math.min(source.height, work.height);
-  return {
-    width, height,
-    x: Math.max(work.x, Math.min(target.x - 120, work.x + work.width - width)),
-    y: Math.max(work.y, Math.min(target.y - 18, work.y + work.height - height)),
-  };
 }
 
 function openExternalUrl(rawUrl) {
@@ -1353,9 +1338,8 @@ async function confirmSessionClose(browserWin, owned) {
 // Where the native window buttons sit: centred in the 38px tab bar (macOS).
 const MAC_TRAFFIC_LIGHTS = { x: 14, y: 12 };
 
-function createWindow({ sessionId = null, sourceWindow = null, point = null, title = 'limpet' } = {}) {
-  const detached = sessionId !== null;
-  const bounds = detached ? detachedWindowBounds(sourceWindow, point) : { width: 1000, height: 660 };
+// spare: a hidden, empty window, loaded ahead for a tab to be torn off into.
+function createWindow({ spare = false } = {}) {
   // macOS: a unified title bar. The page's tab bar (macos.css) is the title
   // bar, with the native close/minimise/zoom buttons moved down to sit in the
   // middle of it.
@@ -1365,12 +1349,13 @@ function createWindow({ sessionId = null, sourceWindow = null, point = null, tit
   const macChrome = platform.isMac
     ? { titleBarStyle: 'hidden', trafficLightPosition: MAC_TRAFFIC_LIGHTS, fullscreenable: false } : {};
   const browserWin = new BrowserWindow({
-    ...bounds, ...macChrome, backgroundColor: '#1e1e2e', title: 'limpet',
+    width: 1000, height: 660, show: !spare, ...macChrome, backgroundColor: '#1e1e2e', title: 'limpet',
     icon: path.join(__dirname, '..', 'build', 'limpet.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, webviewTag: true },
   });
   const windowId = browserWin.webContents.id;
   windows.set(windowId, browserWin);
+  tabDrag.track(browserWin, { isSpareWindow: spare });
 
   // Hiding the stock menu leaves its Ctrl+C/Ctrl+V accelerators active. Those
   // race xterm's handlers and were the source of intermittent copy and double
@@ -1378,14 +1363,7 @@ function createWindow({ sessionId = null, sourceWindow = null, point = null, tit
   // application menu (menu.js), built without Edit roles for the same reason.
   if (!platform.isMac) browserWin.removeMenu();
 
-  if (detached) {
-    const sess = sessions.get(sessionId);
-    if (!sess) { browserWin.destroy(); return null; }
-    sess.ownerId = windowId;
-    sess.ready = false;
-  }
-  const query = detached ? { session: String(sessionId), title: String(title || 'limpet').slice(0, 200) } : {};
-  browserWin.loadFile(path.join(__dirname, 'index.html'), { query });
+  browserWin.loadFile(path.join(__dirname, 'index.html'), { query: spare ? { spare: '1' } : {} });
 
   // Any renderer-created popup or navigation belongs in the user's normal
   // browser. The app itself remains a terminal, not a second web browser.
@@ -1572,6 +1550,11 @@ function registerIpc() {
     const sess = ownedSession(event, id);
     if (!sess) return false;
     sess.ready = true;
+    if (sess.restore) { // moved here from another window: its screen first
+      const restore = sess.restore;
+      sess.restore = null;
+      sendToSession(sess, 'term:restore', restore);
+    }
     flushSessionUi(sess);
     for (const job of sess.transfers?.values() || []) sendToSession(sess, 'transfer:status', {
       sessionId: sess.id, id: job.id, destination: job.destination, names: job.paths.map((p) => path.basename(p)),
@@ -1585,15 +1568,6 @@ function registerIpc() {
       sendToSession(sess, 'term:exit', sess.exitInfo);
     }
     return true;
-  });
-  ipcMain.handle('term:detach', (event, { id, options } = {}) => {
-    const sess = ownedSession(event, id);
-    if (!sess || sess.exited) return false;
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    const x = Number(options && options.x);
-    const y = Number(options && options.y);
-    const point = Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
-    return !!createWindow({ sessionId: id, sourceWindow, point, title: options && options.title });
   });
   ipcMain.handle('term:close', async (event, id) => {
     const sess = ownedSession(event, id);
@@ -1694,6 +1668,7 @@ function registerIpc() {
 }
 
 registerIpc();
+const tabDrag = createTabDrag({ screen, ipcMain, sessions, windows, newWindow: createWindow, flushSessionUi, saveWorkspace });
 // The Mac menu shows the current shortcuts, so it is rebuilt when they change.
 function refreshAppMenu() {
   installAppMenu({ keybindings: appSettings().get().keybindings, newWindow: () => createWindow() });
@@ -1711,7 +1686,7 @@ app.on('before-quit', (event) => {
   event.preventDefault();
   if (quitPending) return;
   quitPending = true;
-  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find((w) => w.isVisible());
   confirmSessionClose(win, [...sessions.values()]).then((approved) => {
     quitPending = false;
     if (!approved) return;

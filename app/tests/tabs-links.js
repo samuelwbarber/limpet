@@ -47,24 +47,17 @@ async function type(page, text) {
   await type(source, p.setVar('LimpetDetachMarker', 'LIVE_PTY_7733', 'DETACH_READY_7733'));
   check('second PTY is ready before detach', !!(await waitFor(async () => (await screenText(source)).includes('DETACH_READY_7733'), 8000)));
 
-  const detachedWindow = electronApp.waitForEvent('window', { timeout: 10000 });
-  // Native drag events become unreliable when CI runs through a remote Windows
-  // desktop with mixed DPI. Dispatch the same browser event sequence at an
-  // unambiguously external screen point so the detach path stays deterministic.
-  await source.locator('.tab.active').evaluate((tab) => {
-    const dataTransfer = new DataTransfer();
-    const screenX = window.screenX + window.outerWidth + 120;
-    const screenY = window.screenY + 80;
-    const eventInit = { bubbles: true, cancelable: true, dataTransfer, screenX, screenY };
-    tab.dispatchEvent(new DragEvent('dragstart', eventInit));
-    tab.dispatchEvent(new DragEvent('drag', eventInit));
-    tab.dispatchEvent(new DragEvent('dragend', eventInit));
-  });
-  const detached = await detachedWindow;
+  const hand = await p.makeDragger(electronApp);
+  const grip = await hand.pick(source, 1);
+  const from = await hand.toScreen(source, grip.x, grip.y);
+  await hand.glide(from, { x: from.x + 60, y: from.y + 200 });
+  const detached = await waitFor(async () => (await p.shownPages(electronApp)).find((w) => w !== source), 10000);
+  await hand.drop(source);
   detached.on('pageerror', (e) => pageErrors.push(e.message));
   check('source keeps its other tab', !!(await waitFor(() => source.locator('.tab').count().then((n) => n === 1), 10000)));
   check('detached window owns one tab', !!(await waitFor(() => detached.locator('.tab').count().then((n) => n === 1), 10000)));
 
+  check('detached tab shows its earlier output', !!(await waitFor(async () => (await screenText(detached)).includes('DETACH_READY_7733'), 4000)));
   await detached.locator('.term-pane.active').click();
   await sleep(500);
   await type(detached, p.testVar('LimpetDetachMarker', 'LIVE_PTY_7733', 'LIVE_PTY_PRESERVED_7733', 'PTY_RESTARTED_7733'));
@@ -108,7 +101,7 @@ async function type(page, text) {
     await detached.mouse.click(linkPoint.x, linkPoint.y);
     const opened = await waitFor(() => electronApp.evaluate(() => global.__limpetOpenedUrl), 5000);
     check('URL opens through the system-browser handler', opened === url);
-    check('link click does not create an Electron popup', electronApp.windows().length === 2);
+    check('link click does not create an Electron popup', (await p.shownPages(electronApp)).length === 2);
   }
 
   check('no renderer page errors', pageErrors.length === 0);
