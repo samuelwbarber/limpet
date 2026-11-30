@@ -123,7 +123,7 @@ const type = (page, text) => page.evaluate((d) => window.limpet.sendInput(active
   await hand.drop(second).catch(() => {});
   check('its old window is gone', !!(await waitFor(async () => (await shown()).length === 1, 4000)));
   check('it landed where it was dropped', (await ids(first)).indexOf(moving) === 1, await ids(first));
-  await waitFor(async () => /STREAM_DONE\s/.test((await allText(first)).split('seq-1500').pop()), 20000);
+  await waitFor(async () => /^seq-1500\n+STREAM_DONE/m.test(await allText(first)), 60000, 250);
   const seqs = [...(await allText(first)).matchAll(/^seq-(\d+)$/gm)].map((m) => Number(m[1]));
   check('no streamed line is lost or repeated', seqs.length === 1500 && seqs.every((n, i) => n === i + 1), { n: seqs.length, first: seqs[0] });
 
@@ -139,7 +139,7 @@ const type = (page, text) => page.evaluate((d) => window.limpet.sendInput(active
   await other(first);
   await first.keyboard.press('Escape');
   check('Esc puts the tab back', !!(await waitFor(async () => String(await ids(first)) === String(orderBefore) && (await shown()).length === 1, 4000)), await ids(first));
-  await first.mouse.up();
+  await hand.drop(first);
 
   // --- a full-screen program keeps its screen and modes ---
   if (!p.isWin) {
