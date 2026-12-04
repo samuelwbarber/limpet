@@ -25,6 +25,7 @@ const clipboardPaste = require('./clipboard-paste');
 const updater = require('./updater');
 const platform = require('./platform');
 const workspace = require('./workspace');
+const dockTabs = require('./dock-tabs');
 const { createTabDrag } = require('./tab-drag');
 const { installAppMenu, onActivate } = require('./menu');
 const {
@@ -674,6 +675,7 @@ function startShell(sess) {
   const { file, args, env, cwd: defaultCwd } = platform.shellSpawn({ shellDir: SHELL_DIR, token: oscToken() });
   const cwd = workspace.directory(sess.localCwd, defaultCwd);
   sess.localCwd = cwd;
+  if (sess.dockCodex) args.push('-c', 'exec codex');
 
   if (ptyLib) {
     try {
@@ -684,6 +686,7 @@ function startShell(sess) {
       p.onExit((result) => sessionExited(sess, result));
       return {
         pid: p.pid,
+        foregroundName: () => p.process,
         write: (d) => { try { p.write(d); } catch (_) { /* ignore */ } },
         resize: (c, r) => { try { p.resize(c, r); } catch (_) { /* ignore */ } },
         pause: () => { try { p.pause(); } catch (_) { /* ignore */ } },
@@ -1528,6 +1531,10 @@ function registerIpc() {
     });
     return response === 0 ? saved : [];
   });
+  ipcMain.on('dock:activity', (event, id, activity) => {
+    const sess = ownedSession(event, id);
+    if (sess && ['', 'Needs input', 'Working'].includes(activity)) sess.dockActivity = activity;
+  });
   ipcMain.on('term:title', (event, { id, title }) => {
     const sess = ownedSession(event, id);
     if (sess && typeof title === 'string') sess.title = title.slice(0, 200);
@@ -1541,6 +1548,12 @@ function registerIpc() {
       backdropQueued: false, backdropPath: null, backdropDataUrl: null,
       backdropProfile: createTopicProfile(), backdropAnalysisBuffer: '', backdropSceneKey: null,
     };
+    if (platform.isMac && options?.dockCodex === true) {
+      const project = path.join(os.homedir(), 'DockDoor');
+      if (!fs.statSync(project).isDirectory()) throw new Error('DockDoor project is unavailable');
+      sess.localCwd = project;
+      sess.dockCodex = true;
+    }
     sessions.set(sess.id, sess);
     sess.proc = startShell(sess);
     saveWorkspace();
@@ -1581,6 +1594,7 @@ function registerIpc() {
     const sess = ownedSession(event, id);
     if (!sess || !sess.exited) return false;
     sess.exited = false;
+    sess.dockActivity = '';
     sess.exitInfo = null;
     sess.remote = null;
     sess.remoteCwd = null;
@@ -1673,11 +1687,47 @@ const tabDrag = createTabDrag({ screen, ipcMain, sessions, windows, newWindow: c
 function refreshAppMenu() {
   installAppMenu({ keybindings: appSettings().get().keybindings, newWindow: () => createWindow() });
 }
+let stopDockPanel;
+async function dockRequest(request) {
+  if (request?.action === 'list') {
+    const tabs = [...sessions.values()].filter((s) => s.ready && sessionWebContents(s))
+      .sort((a, b) => a.ownerId - b.ownerId || (a.order ?? a.id) - (b.order ?? b.id));
+    return { tabs: tabs.map(dockTabs.describeTab) };
+  }
+  let win;
+  if (request?.action === 'focus') {
+    const sess = sessions.get(request.id);
+    if (!sess?.ready || !sessionWebContents(sess)) throw new Error('Tab closed');
+    win = windows.get(sess.ownerId);
+    if (!win || win.isDestroyed()) throw new Error('Window closed');
+    const focused = await win.webContents.executeJavaScript(`activateDockTab(${sess.id})`);
+    if (!focused) throw new Error('Tab moved');
+  } else if (request?.action === 'codex') {
+    if (!fs.statSync(path.join(os.homedir(), 'DockDoor')).isDirectory()) throw new Error('Missing project');
+    win = BrowserWindow.getFocusedWindow() || [...windows.values()].find((w) => w.isVisible() || w.isMinimized()) || createWindow();
+    if (win.webContents.isLoadingMainFrame()) {
+      await new Promise((resolve, reject) => {
+        const closed = () => reject(new Error('Window closed'));
+        win.once('closed', closed);
+        win.webContents.once('did-finish-load', () => { win.removeListener('closed', closed); resolve(); });
+      });
+    }
+    await win.webContents.executeJavaScript('newTab(null, "DockDoor", undefined, { dockCodex: true })');
+  } else {
+    throw new Error('Unknown Dock action');
+  }
+  if (win.isMinimized()) win.restore();
+  app.show();
+  win.show();
+  win.focus();
+  return {};
+}
 app.whenReady().then(() => {
   startupWorkspace = workspace.read(workspaceFile());
   refreshAppMenu();
   if (platform.isMac) appSettings().subscribe(refreshAppMenu);
   createWindow(); updater.start();
+  if (platform.isMac) stopDockPanel = dockTabs.serve(app.getPath('userData'), dockRequest);
 });
 // macOS keeps the app alive with no window (Cmd+Q quits); a dock click opens one.
 onActivate(() => createWindow());
@@ -1698,6 +1748,7 @@ app.on('before-quit', (event) => {
   }).catch(() => { quitPending = false; });
 });
 app.on('will-quit', () => {
+  stopDockPanel?.();
   if (activeBackdropProcess) { try { activeBackdropProcess.kill(); } catch (_) {} }
   cancelBackdropSetup();
 });

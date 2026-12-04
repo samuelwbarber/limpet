@@ -13,8 +13,8 @@ const tabOrder = () => Array.from(tabs.keys());
 
 // place: puts the tab's element in the strip (default: at the end). restoring:
 // the tab comes from another window and its screen is still to be replayed.
-async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefined, { place = null, restoring = false } = {}) {
-  const id = existingId ?? await window.limpet.createSession({ cwd, title: initialTitle });
+async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefined, { place = null, restoring = false, dockCodex = false } = {}) {
+  const id = existingId ?? await window.limpet.createSession({ cwd, title: initialTitle, dockCodex });
   await terminalFontReady(); // xterm measures its cells once, from the font it opens with
 
   const pane = document.createElement('div');
@@ -80,6 +80,28 @@ async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefine
   const predict = window.LimpetSettings.makePredictor(term, pane);
   const predictor = () => { const t = tabs.get(id); return t && t.predict; };
 
+  if (window.limpet.platform === 'darwin') {
+    let activity = '';
+    const report = (next) => {
+      if (next !== activity) { activity = next; window.limpet.dockActivity(id, next); }
+    };
+    const notification = (text) => {
+      if (/\b(needs? (?:your )?(?:input|permission|approval)|awaiting (?:your )?(?:input|approval)|approval (?:requested|required)|permission (?:requested|required))\b/i.test(text)) report('Needs input');
+    };
+    term.parser.registerOscHandler(9, (text) => {
+      if (text.startsWith('4;')) {
+        const state = text.split(';')[1];
+        if (state === '0') report('');
+        if (state === '1' || state === '3') report('Working');
+      } else notification(text);
+      return false;
+    });
+    term.parser.registerOscHandler(777, (text) => {
+      if (text.startsWith('notify;')) notification(text.slice(7));
+      return false;
+    });
+    term.onData(() => { if (activity === 'Needs input') report(''); });
+  }
   term.onData((d) => { const p = predictor(); if (p) p.onKey(d); term._selCache = { text: '', at: 0 }; window.limpet.sendInput(id, d); });
   // Server output landed and xterm repainted: confirm/settle predictions.
   term.onRender(() => { const p = predictor(); if (p) p.reconcile(); });
@@ -1136,6 +1158,12 @@ window.addEventListener('drop', async (e) => {
   const t = tabs.get(activeId);
   if (t) t.term.focus();
 });
+
+function activateDockTab(id) {
+  if (!tabs.has(id)) return false;
+  activate(id);
+  return true;
+}
 
 const launchParams = new URLSearchParams(window.location.search);
 if (launchParams.get('spare') !== '1') { // a spare window waits for a tab to be dragged into it

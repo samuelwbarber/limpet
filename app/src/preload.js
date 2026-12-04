@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('limpet', {
   windowControl: (action) => ipcRenderer.send('window:control', action),
   // macOS: whether this window is the key window (its title bar greys when not).
   onWindowKey: (cb) => ipcRenderer.on('window:key', (_e, on) => cb(on)),
+  dockActivity: (id, value) => ipcRenderer.send('dock:activity', id, value),
   createSession: (options) => ipcRenderer.invoke('term:create', options),
   restoreWorkspace: () => ipcRenderer.invoke('workspace:restore'),
   sessionTitle: (id, title) => ipcRenderer.send('term:title', { id, title }),
