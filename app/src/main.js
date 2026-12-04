@@ -316,6 +316,7 @@ function flushBackdropAnalysis(sess) {
 
 function sendData(sess, data) {
   recordBackdropOutput(sess, data);
+  dockTabs.noteOutput(sess, data);
   limitFailover.output(sess, data);
   sendToSession(sess, 'term:data', { id: sess.id, data });
 }
@@ -665,6 +666,7 @@ function sessionExited(sess, result = {}) {
   for (const job of sess.transfers?.values() || []) job.controller?.abort();
   sess.proc = null;
   sess.exited = true;
+  sess.dockExitedAt = Date.now();
   sess.exitInfo = { id: sess.id, exitCode: result.exitCode ?? null, signal: result.signal ?? null };
   if (sess.ready) sendToSession(sess, 'term:exit', sess.exitInfo);
 }
@@ -675,7 +677,8 @@ function startShell(sess) {
   const { file, args, env, cwd: defaultCwd } = platform.shellSpawn({ shellDir: SHELL_DIR, token: oscToken() });
   const cwd = workspace.directory(sess.localCwd, defaultCwd);
   sess.localCwd = cwd;
-  if (sess.dockCodex) args.push('-c', 'exec codex');
+  // A tab started from the Dock panel runs its agent in place of the interactive shell.
+  if (sess.dockAgent) args.push('-c', 'exec ' + sess.dockAgent);
 
   if (ptyLib) {
     try {
@@ -686,6 +689,7 @@ function startShell(sess) {
       p.onExit((result) => sessionExited(sess, result));
       return {
         pid: p.pid,
+        tty: path.basename(p._pty || ''),
         foregroundName: () => p.process,
         write: (d) => { try { p.write(d); } catch (_) { /* ignore */ } },
         resize: (c, r) => { try { p.resize(c, r); } catch (_) { /* ignore */ } },
@@ -1548,11 +1552,10 @@ function registerIpc() {
       backdropQueued: false, backdropPath: null, backdropDataUrl: null,
       backdropProfile: createTopicProfile(), backdropAnalysisBuffer: '', backdropSceneKey: null,
     };
-    if (platform.isMac && options?.dockCodex === true) {
-      const project = path.join(os.homedir(), 'DockDoor');
-      if (!fs.statSync(project).isDirectory()) throw new Error('DockDoor project is unavailable');
-      sess.localCwd = project;
-      sess.dockCodex = true;
+    sess.createdAt = Date.now();
+    if (platform.isMac && options?.dockAgent) {
+      if (!DOCK_AGENTS.includes(options.dockAgent)) throw new Error('Unknown agent');
+      sess.dockAgent = options.dockAgent;
     }
     sessions.set(sess.id, sess);
     sess.proc = startShell(sess);
@@ -1603,7 +1606,7 @@ function registerIpc() {
   });
   ipcMain.on('term:input', (event, { id, data }) => {
     const sess = ownedSession(event, id);
-    if (sess && sess.proc) sess.proc.write(data);
+    if (sess && sess.proc) { dockTabs.noteInput(sess); sess.proc.write(data); }
   });
   ipcMain.on('term:resize', (event, { id, cols, rows }) => {
     const sess = ownedSession(event, id);
@@ -1688,11 +1691,37 @@ function refreshAppMenu() {
   installAppMenu({ keybindings: appSettings().get().keybindings, newWindow: () => createWindow() });
 }
 let stopDockPanel;
+const DOCK_AGENTS = ['codex', 'claude'];
+// What each window's page reports for the Dock panel: when each tab was last
+// looked at, and the last screenful of its terminal.
+async function dockSnapshots() {
+  const out = new Map();
+  await Promise.all([...windows.values()].map(async (win) => {
+    if (!win || win.isDestroyed() || win.webContents.isLoadingMainFrame()) return;
+    try {
+      const snap = await win.webContents.executeJavaScript('typeof dockSnapshot === "function" ? dockSnapshot() : null');
+      if (snap) out.set(win.webContents.id, { ...snap, focused: win.isFocused() });
+    } catch (_) { /* a window that is closing */ }
+  }));
+  return out;
+}
 async function dockRequest(request) {
   if (request?.action === 'list') {
+    const [snaps, fgByTty] = await Promise.all([dockSnapshots(), dockTabs.foregroundByTty()]);
+    const now = Date.now();
+    const owners = [...new Set([...sessions.values()].map((s) => s.ownerId))];
     const tabs = [...sessions.values()].filter((s) => s.ready && sessionWebContents(s))
-      .sort((a, b) => a.ownerId - b.ownerId || (a.order ?? a.id) - (b.order ?? b.id));
-    return { tabs: tabs.map(dockTabs.describeTab) };
+      .map((s) => ({ s, snap: snaps.get(s.ownerId) }))
+      .sort((a, b) => owners.indexOf(a.s.ownerId) - owners.indexOf(b.s.ownerId)
+        || (a.snap?.order?.indexOf(a.s.id) ?? a.s.id) - (b.snap?.order?.indexOf(b.s.id) ?? b.s.id))
+      .map(({ s, snap }) => {
+        const fg = s.proc?.tty ? fgByTty.get(s.proc.tty) : undefined;
+        const row = dockTabs.describeTab(s, { fg, seenAt: snap?.seen?.[s.id] || 0, lines: snap?.lines?.[s.id] || [], now });
+        row.selected = snap?.active === s.id;
+        row.front = row.selected && !!snap?.focused;
+        return row;
+      });
+    return { tabs, windows: new Set(tabs.map((t) => t.window)).size, now };
   }
   let win;
   if (request?.action === 'focus') {
@@ -1702,8 +1731,14 @@ async function dockRequest(request) {
     if (!win || win.isDestroyed()) throw new Error('Window closed');
     const focused = await win.webContents.executeJavaScript(`activateDockTab(${sess.id})`);
     if (!focused) throw new Error('Tab moved');
-  } else if (request?.action === 'codex') {
-    if (!fs.statSync(path.join(os.homedir(), 'DockDoor')).isDirectory()) throw new Error('Missing project');
+  } else if (request?.action === 'new' || request?.action === 'codex') {
+    const agent = request.action === 'codex' ? 'codex' : request.agent || null;
+    if (agent && !DOCK_AGENTS.includes(agent)) throw new Error('Unknown agent');
+    let cwd;
+    if (request.folder) {
+      cwd = path.resolve(String(request.folder).replace(/^~(?=\/|$)/, os.homedir()));
+      if (!fs.statSync(cwd).isDirectory()) throw new Error('Missing folder');
+    } else if (request.action === 'codex') cwd = path.join(os.homedir(), 'DockDoor');
     win = BrowserWindow.getFocusedWindow() || [...windows.values()].find((w) => w.isVisible() || w.isMinimized()) || createWindow();
     if (win.webContents.isLoadingMainFrame()) {
       await new Promise((resolve, reject) => {
@@ -1712,7 +1747,8 @@ async function dockRequest(request) {
         win.webContents.once('did-finish-load', () => { win.removeListener('closed', closed); resolve(); });
       });
     }
-    await win.webContents.executeJavaScript('newTab(null, "DockDoor", undefined, { dockCodex: true })');
+    const title = cwd ? path.basename(cwd) : 'limpet';
+    await win.webContents.executeJavaScript(`newTab(null, ${JSON.stringify(title)}, ${JSON.stringify(cwd)}, { dockAgent: ${JSON.stringify(agent)} })`);
   } else {
     throw new Error('Unknown Dock action');
   }

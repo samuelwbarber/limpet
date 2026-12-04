@@ -13,8 +13,8 @@ const tabOrder = () => Array.from(tabs.keys());
 
 // place: puts the tab's element in the strip (default: at the end). restoring:
 // the tab comes from another window and its screen is still to be replayed.
-async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefined, { place = null, restoring = false, dockCodex = false } = {}) {
-  const id = existingId ?? await window.limpet.createSession({ cwd, title: initialTitle, dockCodex });
+async function newTab(existingId = null, initialTitle = 'limpet', cwd = undefined, { place = null, restoring = false, dockAgent = null } = {}) {
+  const id = existingId ?? await window.limpet.createSession({ cwd, title: initialTitle, dockAgent });
   await terminalFontReady(); // xterm measures its cells once, from the font it opens with
 
   const pane = document.createElement('div');
@@ -1162,7 +1162,31 @@ window.addEventListener('drop', async (e) => {
 function activateDockTab(id) {
   if (!tabs.has(id)) return false;
   activate(id);
+  dockSeen[id] = Date.now();
   return true;
+}
+
+// For the Dock panel: when each tab was last in front of the user, and the end
+// of its screen (the main process picks the lines worth showing).
+const dockSeen = {};
+function markDockSeen() {
+  if (activeId != null && document.hasFocus() && !document.hidden) dockSeen[activeId] = Date.now();
+}
+window.addEventListener('focus', markDockSeen);
+setInterval(markDockSeen, 1000);
+function dockSnapshot() {
+  markDockSeen();
+  const lines = {};
+  for (const [id, t] of tabs) {
+    const buf = t.term.buffer.active;
+    const rows = [];
+    for (let y = Math.max(0, buf.length - 80); y < buf.length; y++) {
+      const line = buf.getLine(y);
+      if (line) rows.push(line.translateToString(true));
+    }
+    lines[id] = rows;
+  }
+  return { active: activeId, order: tabOrder(), seen: { ...dockSeen }, lines };
 }
 
 const launchParams = new URLSearchParams(window.location.search);
