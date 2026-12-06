@@ -1191,7 +1191,8 @@ function dockSnapshot() {
 }
 
 const launchParams = new URLSearchParams(window.location.search);
-if (launchParams.get('spare') !== '1') { // a spare window waits for a tab to be dragged into it
+// A spare window waits for a tab to be dragged into it; an empty one for the Dock panel's tab.
+if (launchParams.get('spare') !== '1' && launchParams.get('empty') !== '1') {
   window.limpet.restoreWorkspace().then(async (saved) => {
     if (saved.length) { for (const entry of saved) await newTab(null, entry.title, entry.cwd); }
     else await newTab();

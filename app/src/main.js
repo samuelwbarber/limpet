@@ -1353,7 +1353,8 @@ async function confirmSessionClose(browserWin, owned) {
 const MAC_TRAFFIC_LIGHTS = { x: 14, y: 12 };
 
 // spare: a hidden, empty window, loaded ahead for a tab to be torn off into.
-function createWindow({ spare = false } = {}) {
+// empty: a visible window that opens no tab of its own (the caller adds one).
+function createWindow({ spare = false, empty = false } = {}) {
   // macOS: a unified title bar. The page's tab bar (macos.css) is the title
   // bar, with the native close/minimise/zoom buttons moved down to sit in the
   // middle of it.
@@ -1377,7 +1378,7 @@ function createWindow({ spare = false } = {}) {
   // application menu (menu.js), built without Edit roles for the same reason.
   if (!platform.isMac) browserWin.removeMenu();
 
-  browserWin.loadFile(path.join(__dirname, 'index.html'), { query: spare ? { spare: '1' } : {} });
+  browserWin.loadFile(path.join(__dirname, 'index.html'), { query: spare ? { spare: '1' } : empty ? { empty: '1' } : {} });
 
   // Any renderer-created popup or navigation belongs in the user's normal
   // browser. The app itself remains a terminal, not a second web browser.
@@ -1698,7 +1699,7 @@ function refreshAppMenu() {
   installAppMenu({ keybindings: appSettings().get().keybindings, newWindow: () => createWindow() });
 }
 let stopDockPanel;
-const DOCK_AGENTS = ['codex', 'claude'];
+const DOCK_AGENTS = ['codex', 'claude', 'agy', 'ollama'];
 // What each window's page reports for the Dock panel: when each tab was last
 // looked at, and the last screenful of its terminal.
 async function dockSnapshots() {
@@ -1730,6 +1731,14 @@ async function dockRequest(request) {
       });
     return { tabs, windows: new Set(tabs.map((t) => t.window)).size, now };
   }
+  if (request?.action === 'close') {
+    const sess = sessions.get(request.id);
+    const owner = sess && windows.get(sess.ownerId);
+    if (!sess || !owner || owner.isDestroyed()) throw new Error('Tab closed');
+    // The page's own close path, so the tab strip and window update as for a click on its ×.
+    await owner.webContents.executeJavaScript(`closeTab(${sess.id})`);
+    return {};
+  }
   let win;
   if (request?.action === 'focus') {
     const sess = sessions.get(request.id);
@@ -1746,7 +1755,7 @@ async function dockRequest(request) {
       cwd = path.resolve(String(request.folder).replace(/^~(?=\/|$)/, os.homedir()));
       if (!fs.statSync(cwd).isDirectory()) throw new Error('Missing folder');
     } else if (request.action === 'codex') cwd = path.join(os.homedir(), 'DockDoor');
-    win = BrowserWindow.getFocusedWindow() || [...windows.values()].find((w) => w.isVisible() || w.isMinimized()) || createWindow();
+    win = BrowserWindow.getFocusedWindow() || [...windows.values()].find((w) => w.isVisible() || w.isMinimized()) || createWindow({ empty: true });
     if (win.webContents.isLoadingMainFrame()) {
       await new Promise((resolve, reject) => {
         const closed = () => reject(new Error('Window closed'));

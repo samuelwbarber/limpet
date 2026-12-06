@@ -1,6 +1,6 @@
 // The local Dock panel (DockDoor) asks Limpet over a Unix socket which tabs are
 // open, what each one is running and whether it needs the user; it can also
-// select a tab or start an agent in a pinned project.
+// select, close or start a tab.
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
@@ -19,7 +19,9 @@ const ECHO_MS = 600;
 const AGENTS = [
   [/^claude$/, 'claude', 'Claude Code'],
   [/^codex$/, 'codex', 'Codex'],
-  [/^(gemini|agy)$/, 'gemini', 'Gemini'],
+  [/^gemini$/, 'gemini', 'Gemini'],
+  [/^(agy|antigravity)$/, 'agy', 'Antigravity'],
+  [/^ollama$/, 'ollama', 'Ollama'],
   [/^opencode$/, 'opencode', 'OpenCode'],
   [/^copilot$/, 'copilot', 'Copilot'],
   [/^(ssh|xssh|mosh)$/, 'ssh', 'SSH'],
@@ -130,7 +132,7 @@ function describeTab(s, { fg, seenAt = 0, lines = [], now = Date.now() } = {}) {
   const { name, words } = program(fg, s.exited ? '' : s.proc?.foregroundName?.());
   const hit = AGENTS.find(([re]) => re.test(name));
   let kind = hit ? hit[1] : s.dockAgent || 'shell';
-  let label = hit ? hit[2] : ({ codex: 'Codex', claude: 'Claude Code' })[s.dockAgent] || '';
+  let label = hit ? hit[2] : ({ codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity', ollama: 'Ollama' })[s.dockAgent] || '';
   if (s.remote && kind !== 'ssh') { kind = 'ssh'; label = 'SSH'; }
   if (!label) label = !name || SHELLS.has(name) ? 'Shell' : name;
   if (s.exited) label = label === 'Shell' ? 'Exited' : label;
