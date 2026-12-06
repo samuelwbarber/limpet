@@ -195,7 +195,7 @@ function start({ app, dialog, BrowserWindow, shell, net }) {
   const offered = new Set(); // versions already asked about
 
   const ask = async (options) => {
-    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find((w) => w.isVisible());
     const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
     return response;
   };

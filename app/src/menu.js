@@ -25,7 +25,7 @@ const { app, BrowserWindow, Menu, shell } = require('electron');
 const REPO_URL = 'https://github.com/samuelwbarber/limpet';
 
 function sendToFocused(action) {
-  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find((w) => w.isVisible());
   if (win && !win.isDestroyed()) win.webContents.send('menu:action', action);
 }
 

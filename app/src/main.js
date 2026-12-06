@@ -28,6 +28,8 @@ const workspace = require('./workspace');
 const media = require('./media');
 
 media.registerScheme(); // privileged schemes must be declared before 'ready'
+const dockTabs = require('./dock-tabs');
+const { createTabDrag } = require('./tab-drag');
 const { installAppMenu, onActivate } = require('./menu');
 const {
   MIN_SCENE_CHANGE_CONFIDENCE,
@@ -317,6 +319,7 @@ function flushBackdropAnalysis(sess) {
 
 function sendData(sess, data) {
   recordBackdropOutput(sess, data);
+  dockTabs.noteOutput(sess, data);
   limitFailover.output(sess, data);
   sendToSession(sess, 'term:data', { id: sess.id, data });
 }
@@ -666,6 +669,7 @@ function sessionExited(sess, result = {}) {
   for (const job of sess.transfers?.values() || []) job.controller?.abort();
   sess.proc = null;
   sess.exited = true;
+  sess.dockExitedAt = Date.now();
   sess.exitInfo = { id: sess.id, exitCode: result.exitCode ?? null, signal: result.signal ?? null };
   if (sess.ready) sendToSession(sess, 'term:exit', sess.exitInfo);
 }
@@ -680,6 +684,8 @@ function startShell(sess) {
   if (media.socket()) env.LIMPET_MEDIA_SOCK = media.socket();
   const cwd = workspace.directory(sess.localCwd, defaultCwd);
   sess.localCwd = cwd;
+  // A tab started from the Dock panel runs its agent in place of the interactive shell.
+  if (sess.dockAgent) args.push('-c', 'exec ' + sess.dockAgent);
 
   if (ptyLib) {
     try {
@@ -690,6 +696,8 @@ function startShell(sess) {
       p.onExit((result) => sessionExited(sess, result));
       return {
         pid: p.pid,
+        tty: path.basename(p._pty || ''),
+        foregroundName: () => p.process,
         write: (d) => { try { p.write(d); } catch (_) { /* ignore */ } },
         resize: (c, r) => { try { p.resize(c, r); } catch (_) { /* ignore */ } },
         pause: () => { try { p.pause(); } catch (_) { /* ignore */ } },
@@ -1299,7 +1307,7 @@ let quitPending = false;
 function workspaceFile() { return path.join(app.getPath('userData'), 'workspace.json'); }
 function saveWorkspace() {
   try {
-    workspace.write(workspaceFile(), [...sessions.values()].map((sess) => ({ cwd: sess.localCwd || os.homedir(), title: sess.title || 'limpet' })));
+    workspace.write(workspaceFile(), [...sessions.values()].sort((a, b) => a.ownerId - b.ownerId || (a.order ?? a.id) - (b.order ?? b.id)).map((sess) => ({ cwd: sess.localCwd || os.homedir(), title: sess.title || 'limpet' })));
   } catch (error) { console.error('[limpet] workspace could not be saved:', error.message); }
 }
 
@@ -1313,22 +1321,6 @@ function stopSession(sess) {
   if (sess.proc) sess.proc.kill();
   sess.proc = null;
   if (sess.backdropPath) fs.unlink(sess.backdropPath, () => {});
-}
-
-function detachedWindowBounds(sourceWindow, point) {
-  const source = sourceWindow && !sourceWindow.isDestroyed()
-    ? sourceWindow.getBounds() : { x: 100, y: 100, width: 1000, height: 660 };
-  const target = point && Number.isFinite(point.x) && Number.isFinite(point.y)
-    ? { x: Math.round(point.x), y: Math.round(point.y) }
-    : { x: source.x + 40, y: source.y + 40 };
-  const work = screen.getDisplayNearestPoint(target).workArea;
-  const width = Math.min(source.width, work.width);
-  const height = Math.min(source.height, work.height);
-  return {
-    width, height,
-    x: Math.max(work.x, Math.min(target.x - 120, work.x + work.width - width)),
-    y: Math.max(work.y, Math.min(target.y - 18, work.y + work.height - height)),
-  };
 }
 
 function openExternalUrl(rawUrl) {
@@ -1360,9 +1352,8 @@ async function confirmSessionClose(browserWin, owned) {
 // Where the native window buttons sit: centred in the 38px tab bar (macOS).
 const MAC_TRAFFIC_LIGHTS = { x: 14, y: 12 };
 
-function createWindow({ sessionId = null, sourceWindow = null, point = null, title = 'limpet' } = {}) {
-  const detached = sessionId !== null;
-  const bounds = detached ? detachedWindowBounds(sourceWindow, point) : { width: 1000, height: 660 };
+// spare: a hidden, empty window, loaded ahead for a tab to be torn off into.
+function createWindow({ spare = false } = {}) {
   // macOS: a unified title bar. The page's tab bar (macos.css) is the title
   // bar, with the native close/minimise/zoom buttons moved down to sit in the
   // middle of it.
@@ -1372,12 +1363,13 @@ function createWindow({ sessionId = null, sourceWindow = null, point = null, tit
   const macChrome = platform.isMac
     ? { titleBarStyle: 'hidden', trafficLightPosition: MAC_TRAFFIC_LIGHTS, fullscreenable: false } : {};
   const browserWin = new BrowserWindow({
-    ...bounds, ...macChrome, backgroundColor: '#1e1e2e', title: 'limpet',
+    width: 1000, height: 660, show: !spare, ...macChrome, backgroundColor: '#1e1e2e', title: 'limpet',
     icon: path.join(__dirname, '..', 'build', 'limpet.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, webviewTag: true },
   });
   const windowId = browserWin.webContents.id;
   windows.set(windowId, browserWin);
+  tabDrag.track(browserWin, { isSpareWindow: spare });
 
   // Hiding the stock menu leaves its Ctrl+C/Ctrl+V accelerators active. Those
   // race xterm's handlers and were the source of intermittent copy and double
@@ -1385,14 +1377,7 @@ function createWindow({ sessionId = null, sourceWindow = null, point = null, tit
   // application menu (menu.js), built without Edit roles for the same reason.
   if (!platform.isMac) browserWin.removeMenu();
 
-  if (detached) {
-    const sess = sessions.get(sessionId);
-    if (!sess) { browserWin.destroy(); return null; }
-    sess.ownerId = windowId;
-    sess.ready = false;
-  }
-  const query = detached ? { session: String(sessionId), title: String(title || 'limpet').slice(0, 200) } : {};
-  browserWin.loadFile(path.join(__dirname, 'index.html'), { query });
+  browserWin.loadFile(path.join(__dirname, 'index.html'), { query: spare ? { spare: '1' } : {} });
 
   // Any renderer-created popup or navigation belongs in the user's normal
   // browser. The app itself remains a terminal, not a second web browser.
@@ -1557,6 +1542,10 @@ function registerIpc() {
     });
     return response === 0 ? saved : [];
   });
+  ipcMain.on('dock:activity', (event, id, activity) => {
+    const sess = ownedSession(event, id);
+    if (sess && ['', 'Needs input', 'Working'].includes(activity)) sess.dockActivity = activity;
+  });
   ipcMain.on('term:title', (event, { id, title }) => {
     const sess = ownedSession(event, id);
     if (sess && typeof title === 'string') sess.title = title.slice(0, 200);
@@ -1570,6 +1559,11 @@ function registerIpc() {
       backdropQueued: false, backdropPath: null, backdropDataUrl: null,
       backdropProfile: createTopicProfile(), backdropAnalysisBuffer: '', backdropSceneKey: null,
     };
+    sess.createdAt = Date.now();
+    if (platform.isMac && options?.dockAgent) {
+      if (!DOCK_AGENTS.includes(options.dockAgent)) throw new Error('Unknown agent');
+      sess.dockAgent = options.dockAgent;
+    }
     sessions.set(sess.id, sess);
     sess.proc = startShell(sess);
     saveWorkspace();
@@ -1579,6 +1573,11 @@ function registerIpc() {
     const sess = ownedSession(event, id);
     if (!sess) return false;
     sess.ready = true;
+    if (sess.restore) { // moved here from another window: its screen first
+      const restore = sess.restore;
+      sess.restore = null;
+      sendToSession(sess, 'term:restore', restore);
+    }
     flushSessionUi(sess);
     for (const job of sess.transfers?.values() || []) sendToSession(sess, 'transfer:status', {
       sessionId: sess.id, id: job.id, destination: job.destination, names: job.paths.map((p) => path.basename(p)),
@@ -1593,15 +1592,6 @@ function registerIpc() {
     }
     return true;
   });
-  ipcMain.handle('term:detach', (event, { id, options } = {}) => {
-    const sess = ownedSession(event, id);
-    if (!sess || sess.exited) return false;
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    const x = Number(options && options.x);
-    const y = Number(options && options.y);
-    const point = Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
-    return !!createWindow({ sessionId: id, sourceWindow, point, title: options && options.title });
-  });
   ipcMain.handle('term:close', async (event, id) => {
     const sess = ownedSession(event, id);
     if (!sess) return true;
@@ -1614,6 +1604,7 @@ function registerIpc() {
     const sess = ownedSession(event, id);
     if (!sess || !sess.exited) return false;
     sess.exited = false;
+    sess.dockActivity = '';
     sess.exitInfo = null;
     sess.remote = null;
     sess.remoteCwd = null;
@@ -1622,7 +1613,7 @@ function registerIpc() {
   });
   ipcMain.on('term:input', (event, { id, data }) => {
     const sess = ownedSession(event, id);
-    if (sess && sess.proc) sess.proc.write(data);
+    if (sess && sess.proc) { dockTabs.noteInput(sess); sess.proc.write(data); }
   });
   ipcMain.on('term:resize', (event, { id, cols, rows }) => {
     const sess = ownedSession(event, id);
@@ -1701,9 +1692,78 @@ function registerIpc() {
 }
 
 registerIpc();
+const tabDrag = createTabDrag({ screen, ipcMain, sessions, windows, newWindow: createWindow, flushSessionUi, saveWorkspace });
 // The Mac menu shows the current shortcuts, so it is rebuilt when they change.
 function refreshAppMenu() {
   installAppMenu({ keybindings: appSettings().get().keybindings, newWindow: () => createWindow() });
+}
+let stopDockPanel;
+const DOCK_AGENTS = ['codex', 'claude'];
+// What each window's page reports for the Dock panel: when each tab was last
+// looked at, and the last screenful of its terminal.
+async function dockSnapshots() {
+  const out = new Map();
+  await Promise.all([...windows.values()].map(async (win) => {
+    if (!win || win.isDestroyed() || win.webContents.isLoadingMainFrame()) return;
+    try {
+      const snap = await win.webContents.executeJavaScript('typeof dockSnapshot === "function" ? dockSnapshot() : null');
+      if (snap) out.set(win.webContents.id, { ...snap, focused: win.isFocused() });
+    } catch (_) { /* a window that is closing */ }
+  }));
+  return out;
+}
+async function dockRequest(request) {
+  if (request?.action === 'list') {
+    const [snaps, fgByTty] = await Promise.all([dockSnapshots(), dockTabs.foregroundByTty()]);
+    const now = Date.now();
+    const owners = [...new Set([...sessions.values()].map((s) => s.ownerId))];
+    const tabs = [...sessions.values()].filter((s) => s.ready && sessionWebContents(s))
+      .map((s) => ({ s, snap: snaps.get(s.ownerId) }))
+      .sort((a, b) => owners.indexOf(a.s.ownerId) - owners.indexOf(b.s.ownerId)
+        || (a.snap?.order?.indexOf(a.s.id) ?? a.s.id) - (b.snap?.order?.indexOf(b.s.id) ?? b.s.id))
+      .map(({ s, snap }) => {
+        const fg = s.proc?.tty ? fgByTty.get(s.proc.tty) : undefined;
+        const row = dockTabs.describeTab(s, { fg, seenAt: snap?.seen?.[s.id] || 0, lines: snap?.lines?.[s.id] || [], now });
+        row.selected = snap?.active === s.id;
+        row.front = row.selected && !!snap?.focused;
+        return row;
+      });
+    return { tabs, windows: new Set(tabs.map((t) => t.window)).size, now };
+  }
+  let win;
+  if (request?.action === 'focus') {
+    const sess = sessions.get(request.id);
+    if (!sess?.ready || !sessionWebContents(sess)) throw new Error('Tab closed');
+    win = windows.get(sess.ownerId);
+    if (!win || win.isDestroyed()) throw new Error('Window closed');
+    const focused = await win.webContents.executeJavaScript(`activateDockTab(${sess.id})`);
+    if (!focused) throw new Error('Tab moved');
+  } else if (request?.action === 'new' || request?.action === 'codex') {
+    const agent = request.action === 'codex' ? 'codex' : request.agent || null;
+    if (agent && !DOCK_AGENTS.includes(agent)) throw new Error('Unknown agent');
+    let cwd;
+    if (request.folder) {
+      cwd = path.resolve(String(request.folder).replace(/^~(?=\/|$)/, os.homedir()));
+      if (!fs.statSync(cwd).isDirectory()) throw new Error('Missing folder');
+    } else if (request.action === 'codex') cwd = path.join(os.homedir(), 'DockDoor');
+    win = BrowserWindow.getFocusedWindow() || [...windows.values()].find((w) => w.isVisible() || w.isMinimized()) || createWindow();
+    if (win.webContents.isLoadingMainFrame()) {
+      await new Promise((resolve, reject) => {
+        const closed = () => reject(new Error('Window closed'));
+        win.once('closed', closed);
+        win.webContents.once('did-finish-load', () => { win.removeListener('closed', closed); resolve(); });
+      });
+    }
+    const title = cwd ? path.basename(cwd) : 'limpet';
+    await win.webContents.executeJavaScript(`newTab(null, ${JSON.stringify(title)}, ${JSON.stringify(cwd)}, { dockAgent: ${JSON.stringify(agent)} })`);
+  } else {
+    throw new Error('Unknown Dock action');
+  }
+  if (win.isMinimized()) win.restore();
+  app.show();
+  win.show();
+  win.focus();
+  return {};
 }
 app.whenReady().then(() => {
   media.start({
@@ -1715,6 +1775,7 @@ app.whenReady().then(() => {
   refreshAppMenu();
   if (platform.isMac) appSettings().subscribe(refreshAppMenu);
   createWindow(); updater.start();
+  if (platform.isMac) stopDockPanel = dockTabs.serve(app.getPath('userData'), dockRequest);
 });
 // macOS keeps the app alive with no window (Cmd+Q quits); a dock click opens one.
 onActivate(() => createWindow());
@@ -1723,7 +1784,7 @@ app.on('before-quit', (event) => {
   event.preventDefault();
   if (quitPending) return;
   quitPending = true;
-  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find((w) => w.isVisible());
   confirmSessionClose(win, [...sessions.values()]).then((approved) => {
     quitPending = false;
     if (!approved) return;
@@ -1735,6 +1796,7 @@ app.on('before-quit', (event) => {
   }).catch(() => { quitPending = false; });
 });
 app.on('will-quit', () => {
+  stopDockPanel?.();
   if (activeBackdropProcess) { try { activeBackdropProcess.kill(); } catch (_) {} }
   cancelBackdropSetup();
 });

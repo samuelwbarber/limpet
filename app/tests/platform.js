@@ -55,6 +55,97 @@ async function closeApp(app) {
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); }).catch(() => {});
   await app.close();
 }
+// Windows: the real mouse. The OS keeps reporting where it is and that no
+// button is down, which ends a drag pressed with made-up events.
+function realMouse() {
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -Namespace W -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e);'
+[Console]::Out.WriteLine('ready')
+while ($null -ne ($l = [Console]::In.ReadLine())) {
+  $a = $l.Split(' ')
+  if ($a[0] -eq 'm') { [void][W.M]::SetCursorPos([int]$a[1], [int]$a[2]) }
+  if ($a[0] -eq 'd') { [W.M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
+  if ($a[0] -eq 'u') { [W.M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+  [Console]::Out.WriteLine('ok')
+}`;
+  const child = require('child_process').spawn('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  const waiting = [];
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += d;
+    for (let i = buf.indexOf('\n'); i !== -1; i = buf.indexOf('\n')) { buf = buf.slice(i + 1); const done = waiting.shift(); if (done) done(); }
+  });
+  child.unref();
+  const reply = () => new Promise((resolve) => waiting.push(resolve));
+  const ready = reply();
+  return async (line) => { await ready; const done = reply(); child.stdin.write(`${line}\n`); await done; };
+}
+
+// Drag tabs the way a hand does. On Windows that is the real mouse; elsewhere
+// real pointer events in the page the drag starts in, with the OS cursor (which
+// the main process follows) stood in for.
+async function makeDragger(app) {
+  const mouse = isWin ? realMouse() : null;
+  if (!mouse) {
+    await app.evaluate(({ screen }) => {
+      global.__cursor = { x: 0, y: 0 };
+      screen.getCursorScreenPoint = () => ({ ...global.__cursor });
+    });
+  }
+  const cursor = async (pt) => {
+    const at = { x: Math.round(pt.x), y: Math.round(pt.y) };
+    if (!mouse) { await app.evaluate((_e, v) => { global.__cursor = v; }, at); return; }
+    const px = await app.evaluate(({ screen }, v) => screen.dipToScreenPoint(v), at);
+    await mouse(`m ${Math.round(px.x)} ${Math.round(px.y)}`);
+  };
+  // A point in a page's own coordinates -> on screen.
+  const toScreen = async (page, x, y) => {
+    const win = await app.browserWindow(page);
+    const o = await win.evaluate((w) => w.getContentBounds());
+    return { x: o.x + x, y: o.y + y };
+  };
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  return {
+    cursor, toScreen,
+    // Press on the tab and move just enough to start the drag.
+    async pick(page, index) {
+      const box = await page.locator('.tab').nth(index).boundingBox();
+      const x = box.x + Math.min(20, box.width / 3); const y = box.y + box.height / 2;
+      const at = await toScreen(page, x, y);
+      await cursor(at);
+      if (mouse) {
+        await pause(80);
+        await mouse('d');
+        await pause(80);
+        await cursor({ x: at.x + 7, y: at.y });
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 7, y);
+      }
+      await pause(80);
+      return { x, y };
+    },
+    async glide(from, to, steps = 12) {
+      for (let i = 1; i <= steps; i++) {
+        await cursor({ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps });
+        await pause(16);
+      }
+    },
+    async drop(page) { await pause(50); if (mouse) await mouse('u'); else await page.mouse.up(); await pause(mouse ? 80 : 0); },
+  };
+}
+// The windows on show (not the hidden one kept ready for a torn-off tab).
+async function shownPages(app) {
+  const out = [];
+  for (const page of app.windows()) {
+    const win = await app.browserWindow(page).catch(() => null);
+    if (win && await win.evaluate((w) => w.isVisible() && w.getOpacity() > 0).catch(() => false)) out.push(page);
+  }
+  return out;
+}
 function cleanup() { fs.rmSync(testRoot, { recursive: true, force: true }); }
 
 const win = {
@@ -185,4 +276,4 @@ const unix = {
   },
 };
 
-module.exports = { ...(isWin ? win : unix), launchArgs, launchEnv, closeApp, cleanup, testHome, userData, q };
+module.exports = { ...(isWin ? win : unix), launchArgs, launchEnv, closeApp, cleanup, makeDragger, shownPages, testHome, userData, q };

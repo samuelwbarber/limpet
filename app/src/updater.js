@@ -60,7 +60,7 @@ function startElectronUpdater() {
       noLink: true,
     };
     try {
-      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find((w) => w.isVisible());
       const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
       // Silent install, then relaunch.
       if (response === 0) autoUpdater.quitAndInstall(true, true);

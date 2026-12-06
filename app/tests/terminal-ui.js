@@ -78,7 +78,7 @@ const platform = require('./platform');
     assert.equal(await page.evaluate(() => document.activeElement.classList.contains('open-settings')), true);
     await page.keyboard.press('Escape');
     await page.waitForFunction((id) => document.activeElement.id === id, platform.isMac ? 'newtab' : 'accounts-button');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(420, 600));
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible()).setSize(420, 600));
     assert.ok((await page.locator('#tabstrip').boundingBox()).width >= 64);
     assert.equal(await page.locator('#newtab').isVisible(), true);
     await clickAction('#accounts-button');
@@ -105,15 +105,15 @@ const platform = require('./platform');
     assert.equal(await page.locator('.agent-switch-result').count(), 1);
     await page.locator('.agent-switch-result button').click();
     assert.equal(await page.locator('.agent-switch-result').count(), 0);
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 720));
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible()).setSize(1024, 720));
     // macOS full screen hides the title bar and its buttons: the tab bar shows
     // its own while it lasts. The window events are emitted by hand, so the
     // test never takes over the screen; close is stubbed to keep the window.
     assert.equal(await page.locator('#window-controls').isVisible(), false);
     if (platform.isMac) {
       // The green button fills the screen rather than opening a full-screen Space.
-      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreenable()), false);
-      await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.close = () => { globalThis.limpetTestCloseAsked = true; }; win.emit('enter-full-screen'); });
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible()).isFullScreenable()), false);
+      await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows().find((w) => w.isVisible()); win.close = () => { globalThis.limpetTestCloseAsked = true; }; win.emit('enter-full-screen'); });
       await page.waitForFunction(() => document.body.classList.contains('fullscreen'));
       assert.equal(await page.locator('#window-controls button').count(), 3);
       await page.locator('.term-pane.active .xterm-helper-textarea').focus();
@@ -131,7 +131,7 @@ const platform = require('./platform');
       await page.keyboard.press('Tab');
       assert.equal(await page.evaluate(() => document.activeElement.dataset.action), 'minimize');
       await app.evaluate(({ BrowserWindow }) => {
-        const win = BrowserWindow.getAllWindows()[0];
+        const win = BrowserWindow.getAllWindows().find((w) => w.isVisible());
         globalThis.limpetTestWindowActions = [];
         win.isFullScreen = () => true;
         win.setFullScreen = (value) => globalThis.limpetTestWindowActions.push(['fullscreen', value]);
@@ -145,11 +145,11 @@ const platform = require('./platform');
       }));
       assert.deepEqual(await app.evaluate(() => globalThis.limpetTestWindowActions), [['fullscreen', false]]);
       await app.evaluate(({ BrowserWindow }) => new Promise((resolve) => {
-        BrowserWindow.getAllWindows()[0].emit('leave-full-screen');
+        BrowserWindow.getAllWindows().find((w) => w.isVisible()).emit('leave-full-screen');
         setImmediate(resolve);
       }));
       assert.deepEqual(await app.evaluate(() => globalThis.limpetTestWindowActions), [['fullscreen', false], ['minimize']]);
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('enter-full-screen'));
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible()).emit('enter-full-screen'));
       await page.locator('#window-controls [data-action=exit-fullscreen]').click();
       await app.evaluate(() => new Promise((resolve, reject) => {
         const deadline = Date.now() + 5000;
@@ -158,7 +158,7 @@ const platform = require('./platform');
       }));
       assert.deepEqual(await app.evaluate(() => globalThis.limpetTestWindowActions[2]), ['fullscreen', false]);
       await app.evaluate(({ BrowserWindow }) => {
-        const win = BrowserWindow.getAllWindows()[0];
+        const win = BrowserWindow.getAllWindows().find((w) => w.isVisible());
         delete win.close; delete win.isFullScreen; delete win.setFullScreen; delete win.minimize;
         win.emit('leave-full-screen');
       });

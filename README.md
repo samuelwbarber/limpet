@@ -5,7 +5,7 @@
 <h1 align="center">limpet</h1>
 
 <p align="center">
-  <b>A terminal for AI coding agents on macOS, Windows and Linux.</b><br/>
+  <b>A terminal for AI coding agents on Windows, macOS and Linux.</b><br/>
   Run any number of Claude Code, Codex, GitHub Copilot and OpenCode accounts side by side,<br/>
   see each subscription's usage, switch account mid-chat, and keep SSH sessions alive.
 </p>
@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/samuelwbarber/limpet/releases/latest"><b>Download for Mac</b></a> (Apple silicon and Intel .dmg) ·
-  <a href="https://github.com/samuelwbarber/limpet/releases/latest"><b>Windows</b></a> (.exe installer) ·
+  <a href="https://github.com/samuelwbarber/limpet/releases/latest"><b>Download for Windows</b></a> (.exe installer) ·
+  <a href="https://github.com/samuelwbarber/limpet/releases/latest"><b>macOS</b></a> (Apple silicon and Intel .dmg) ·
   <a href="https://github.com/samuelwbarber/limpet/releases/latest"><b>Linux</b></a> (AppImage)
 </p>
 
